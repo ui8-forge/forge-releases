@@ -8,8 +8,13 @@
 # the source repo's scripts/distribute-win.mjs, which attaches the Windows
 # build to a release that may already be published (uploading assets fires
 # no release event):
-#   gh workflow run mirror-to-r2.yml -R joelbqz/forge-releases -f tag=v1.7.1
+#   gh workflow run mirror-to-r2.yml -R ui8-forge/forge-releases -f tag=v1.7.1
 # Re-running for the same tag is safe.
+#
+# It also copies the release to the old releases repo (the `legacy` job, see
+# the README's "Old installs"): Forge 1.7.8 and older look for updates on
+# joelbqz/forge-releases, so each release goes there too and they still find
+# it. Off once the LEGACY_RELEASE_REPO variable is removed.
 #
 # Repository secrets (Settings → Secrets and variables → Actions):
 #   R2_ACCOUNT_ID            Cloudflare account id that owns the bucket
@@ -17,6 +22,10 @@
 #   R2_SECRET_ACCESS_KEY     its secret
 #   CLOUDFLARE_ZONE_ID       the ui8.ai zone
 #   CLOUDFLARE_PURGE_TOKEN   API token with Zone → Cache Purge on ui8.ai
+#   LEGACY_RELEASES_TOKEN    fine-grained PAT on LEGACY_RELEASE_REPO only,
+#                            Contents: Read and write
+# Repository variable:
+#   LEGACY_RELEASE_REPO      joelbqz/forge-releases; unset turns the copy off
 name: Mirror release to R2
 
 on:
@@ -64,3 +73,58 @@ jobs:
           CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
           CLOUDFLARE_PURGE_TOKEN: ${{ secrets.CLOUDFLARE_PURGE_TOKEN }}
         run: node scripts/mirror-release.mjs "$TAG"
+
+  # Forge 1.7.8 and older check joelbqz/forge-releases for updates. Copy each
+  # published release there, so they update to a build that checks this repo.
+  legacy:
+    if: vars.LEGACY_RELEASE_REPO != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Copy the release to ${{ vars.LEGACY_RELEASE_REPO }}
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          SRC: ${{ github.repository }}
+          DEST: ${{ vars.LEGACY_RELEASE_REPO }}
+          SRC_TOKEN: ${{ github.token }}
+          DEST_TOKEN: ${{ secrets.LEGACY_RELEASES_TOKEN }}
+        run: |
+          set -euo pipefail
+          src() { GH_TOKEN="$SRC_TOKEN" gh "$@"; }
+          dest() { GH_TOKEN="$DEST_TOKEN" gh "$@"; }
+
+          info=$(src release view "$TAG" -R "$SRC" --json name,body,isDraft,isPrerelease)
+          if [ "$(jq -r .isDraft <<<"$info")" = true ]; then
+            echo "$TAG is a draft on $SRC; nothing to copy until it's published"
+            exit 0
+          fi
+          mkdir assets
+          src release download "$TAG" -R "$SRC" -D assets
+          jq -r .body <<<"$info" > notes.md
+
+          # The feeds go last, so an old install never reads a feed whose
+          # installer isn't there yet.
+          installers=$(find assets -type f ! -name '*.yml' | sort)
+          feeds=$(find assets -type f -name '*.yml' | sort)
+
+          if dest release view "$TAG" -R "$DEST" >/dev/null 2>&1; then
+            have=$(dest release view "$TAG" -R "$DEST" --json assets --jq '.assets[].name')
+            for f in $installers; do
+              grep -qxF "$(basename "$f")" <<<"$have" || dest release upload "$TAG" "$f" -R "$DEST"
+            done
+            [ -z "$feeds" ] || dest release upload "$TAG" $feeds -R "$DEST" --clobber
+          else
+            flags=(--title "$(jq -r .name <<<"$info")" --notes-file notes.md)
+            if [ "$(jq -r .isPrerelease <<<"$info")" = true ]; then
+              flags+=(--prerelease --latest=false)
+            else
+              # never move "latest" back to an older version
+              newest=$(dest release view -R "$DEST" --json tagName --jq .tagName 2>/dev/null || true)
+              if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$TAG" | sort -V | tail -1)" != "$TAG" ]; then
+                flags+=(--latest=false)
+              fi
+            fi
+            # gh uploads every asset to a draft and only then publishes it
+            dest release create "$TAG" -R "$DEST" "${flags[@]}" $installers $feeds
+          fi
+          dest release view "$TAG" -R "$DEST" --json url,isDraft,assets --jq '{url, isDraft, assets: [.assets[].name]}'
