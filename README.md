@@ -13,17 +13,19 @@ source code lives in a separate, private repository.
 Get Forge from [ui8.ai/forge](https://ui8.ai/forge), or grab the latest installer from the
 [**Releases**](https://github.com/ui8-forge/forge-releases/releases/latest) page.
 
-Installed copies of Forge check this repo for updates automatically and prompt to
-restart when a newer signed build is published here.
+Mirror-enabled Forge builds check [downloads.ui8.ai](https://downloads.ui8.ai/)
+for updates. GitHub is where the signed installers are published.
 
-## Old installs
+## Updating Forge 1.7.9 and earlier
 
-Until December 2026 releases lived on [joelbqz/forge-releases](https://github.com/joelbqz/forge-releases),
-and Forge 1.7.8 and older check that repo for updates. So every release published here is
-copied there too, by the `legacy` job of the [mirror workflow](.github/workflows/mirror-to-r2.yml)
-(variable `LEGACY_RELEASE_REPO`, secret `LEGACY_RELEASES_TOKEN`). An old install updates
-to the newest copy, which checks this repo from then on. Keep the old repo and the copy for
-as long as anyone may still open a 1.7.8 or older install.
+Forge 1.7.9 and earlier still look for updates on
+[joelbqz/forge-releases](https://github.com/joelbqz/forge-releases).
+After the first mirror-enabled release passes public mirror verification, copy that
+release's signed macOS and Windows assets, blockmaps, and original GitHub update
+manifests to a draft on the old repo. Verify that the asset digests match before
+publishing the copy as latest. Keep that release and the old repo public so old
+installs can still update to it. Once installed, that build checks the R2 mirror
+for future releases.
 
 ## Mirror on downloads.ui8.ai
 
@@ -44,7 +46,8 @@ draft, and when the source repo's `distribute-win.mjs` attaches Windows assets t
 already published release. It uploads the versioned files first. Then, per platform and
 only once all that platform's files are in, it moves the `latest/` installer and the feed,
 and purges them from Cloudflare's cache. It never moves them back to an older version, nor
-to a pre-release. Re-running it is safe:
+to a pre-release. The workflow then checks the public update manifests and release files
+and fails if a feed is stale or an asset is missing. Re-running it is safe:
 
 ```sh
 gh workflow run mirror-to-r2.yml -R ui8-forge/forge-releases -f tag=v1.7.1
